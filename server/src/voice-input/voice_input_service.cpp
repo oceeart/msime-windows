@@ -306,7 +306,9 @@ void ControlLoop()
 bool ShouldInstallKeyboardHook(const VoiceInputConfig &config)
 {
     return config.enabled &&
-           (config.hotkey_ralt || config.hotkey_ctrl_f9 || config.hotkey_ctrl_win || config.hotkey_rctrl_ralt);
+           (config.hotkey_ralt || config.hotkey_ctrl_f9 || config.hotkey_ctrl_win || config.hotkey_rctrl_ralt ||
+            VoiceInput::ParseCustomHotkey(config.custom_hotkey_hold).valid() ||
+            VoiceInput::ParseCustomHotkey(config.custom_hotkey_toggle).valid());
 }
 
 void ResetKeyboardShortcutState()
@@ -858,6 +860,44 @@ bool CommitCtrlVViaClipboard(const std::wstring &text, const VoiceInput::Target 
     return false;
 }
 
+bool FallbackPasteToForeground(const std::wstring &text)
+{
+    const HWND fg = GetForegroundWindow();
+    if (!fg)
+    {
+        return false;
+    }
+    if (!CopyUnicodeTextToClipboard(text))
+    {
+        return false;
+    }
+    Sleep(30);
+    if (GetForegroundWindow() != fg)
+    {
+        return false;
+    }
+    INPUT inputs[4]{};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_CONTROL;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = 'V';
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = 'V';
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].type = INPUT_KEYBOARD;
+    inputs[3].ki.wVk = VK_CONTROL;
+    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    const UINT injected = SendInput(4, inputs, sizeof(INPUT));
+    const VoiceInput::CtrlVInjectionOutcome outcome = VoiceInput::ClassifyCtrlVInjection(injected);
+    if (outcome.delivered)
+    {
+        g_host.overlay.hide();
+        return true;
+    }
+    ReleasePartiallyInjectedCtrlV(outcome);
+    return false;
+}
+
 // 录音期间就能出字的识别：豆包流式接口，或本地的流式模型。
 bool UsesStreamingAsr(const VoiceInputConfig &config)
 {
@@ -1233,9 +1273,22 @@ void CommitRecognizedText(const std::string &utf8, const VoiceInputConfig &confi
         g_host.result_card.show(voice_session, card_text);
     };
 
+    if (config.copy_to_clipboard)
+    {
+        CopyUnicodeTextToClipboard(text);
+    }
+
     switch (VoiceInput::DecideVoiceCommit(ctx))
     {
     case VoiceInput::VoiceCommitAction::ShowCard:
+        if (stream_inline)
+        {
+            CancelInlinePreeditFor(final_target);
+        }
+        if (FallbackPasteToForeground(text))
+        {
+            return;
+        }
         show_card(text);
         return;
     case VoiceInput::VoiceCommitAction::CommitComposition:
@@ -1260,7 +1313,10 @@ void CommitRecognizedText(const std::string &utf8, const VoiceInputConfig &confi
             CancelInlinePreeditFor(final_target);
         }
         if (!SendTextViaTsf(text, final_target, send_lock, voice_session) && g_session.id == voice_session)
-            show_card(text);
+        {
+            if (!FallbackPasteToForeground(text))
+                show_card(text);
+        }
         return;
     case VoiceInput::VoiceCommitAction::CommitSendInput:
         if (stream_inline)
@@ -1271,10 +1327,18 @@ void CommitRecognizedText(const std::string &utf8, const VoiceInputConfig &confi
         {
             return;
         }
+        if (FallbackPasteToForeground(text))
+        {
+            return;
+        }
         show_card(text);
         return;
     case VoiceInput::VoiceCommitAction::CommitCtrlV:
         if (CommitCtrlVViaClipboard(text, final_target, voice_session))
+        {
+            return;
+        }
+        if (FallbackPasteToForeground(text))
         {
             return;
         }

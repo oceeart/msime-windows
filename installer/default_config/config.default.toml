@@ -636,6 +636,10 @@ hotkey_ctrl_f9 = true
 hotkey_ctrl_win = false
 hotkey_rctrl_ralt = false
 hotkey_hold_space_lock = true
+# 自定义长按录音快捷键（按住开始、松开停止），例如 "F2"、"CapsLock"、"RCtrl"、"Ctrl+Alt+S"；留空不启用
+custom_hotkey_hold = ""
+# 自定义点按切换快捷键（按一下开始、再按一下停止），例如 "F8"、"Ctrl+Shift+V"；留空不启用
+custom_hotkey_toggle = ""
 # ASR 服务: doubao | openai | siliconflow | groq | local
 # openai / siliconflow / groq 均走 OpenAI 兼容的 /v1/audio/transcriptions。
 # local 在本机离线识别，不联网也不需要 Token；模型不随安装包分发，需在设置页下载。
@@ -716,7 +720,9 @@ mute_system_audio = true
 duck_volume_percent = 0
 polish_text = true
 # 边说边出字的识别（豆包，或 Fun-ASR-Nano 以外的本地模型）时，将已识别文本显示在输入框 inline preedit 中，松开录音键后上屏。
-# 仅在上述识别且 commit_mode = "tsf" 时生效。
+# 仅在上述识别且 commit_mode = "tsf"
+# 语音识别完成后同时将结果复制到剪贴板（不影响原有上屏方式）
+copy_to_clipboard = true 时生效。
 stream_inline_preedit = true
 # 上屏方式: tsf | sendinput | ctrl_v
 commit_mode = "tsf"
