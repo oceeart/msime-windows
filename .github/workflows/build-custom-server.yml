@@ -60,10 +60,12 @@ jobs:
           key: ${{ steps.vcpkg-cache.outputs.key }}-complete
       - name: Build MetasequoiaImeServer
         shell: pwsh
-        run: cmake --build server/build-release --config Release --parallel --target MetasequoiaImeServer
+        run: cmake --build server/build-release --config Release --parallel --target MetasequoiaImeServer MetasequoiaImeSettings
       - name: Upload MetasequoiaImeServer.exe
         uses: actions/upload-artifact@v4
         with:
           name: MetasequoiaImeServer-custom-voice
-          path: server/build-release/bin/Release/MetasequoiaImeServer.exe
+          path: |
+            server/build-release/bin/Release/MetasequoiaImeServer.exe
+            server/build-release/bin/Release/MetasequoiaImeSettings.exe
           if-no-files-found: error
