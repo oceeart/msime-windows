@@ -69,6 +69,12 @@ struct VoiceInputConfig
     bool stream_inline_preedit = false;
     // tsf | sendinput | ctrl_v
     std::string commit_mode = "tsf";
+    // Copy recognized voice text to clipboard automatically while keeping commit_mode behavior.
+    bool copy_to_clipboard = true;
+    // Custom hold-to-talk hotkey, e.g. "F2", "Ctrl+Alt+S", "CapsLock", "0x71".
+    std::string custom_hotkey_hold;
+    // Custom toggle-recording hotkey, e.g. "Ctrl+Shift+V", "F8".
+    std::string custom_hotkey_toggle;
 };
 
 struct AiAssistantConfig

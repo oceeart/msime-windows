@@ -104,21 +104,31 @@ VoiceResultCard g_result_card;
 CuePlayer g_cue_player;
 HHOOK g_keyboard_hook = nullptr;
 HWND g_message_window = nullptr;
+std::atomic<bool> g_lalt_pressed{false};
 std::atomic<bool> g_ralt_pressed{false};
 std::atomic<bool> g_lctrl_pressed{false};
 std::atomic<bool> g_rctrl_pressed{false};
+std::atomic<bool> g_lshift_pressed{false};
+std::atomic<bool> g_rshift_pressed{false};
 std::atomic<bool> g_lwin_pressed{false};
 std::atomic<bool> g_rwin_pressed{false};
 std::atomic<bool> g_f9_pressed{false};
 std::atomic<bool> g_ctrl_f9_consumed{false};
 std::atomic<bool> g_suppress_ralt_until_up{false};
 std::atomic<bool> g_suppress_win_until_up{false};
+std::atomic<bool> g_custom_hold_pressed{false};
+std::atomic<bool> g_custom_toggle_pressed{false};
+std::atomic<bool> g_custom_toggle_consumed{false};
+std::atomic<DWORD> g_suppress_custom_hold_vk{0};
+std::atomic<DWORD> g_active_custom_hold_vk{0};
+std::atomic<std::uint8_t> g_active_custom_hold_mods{0};
 enum class HoldShortcut
 {
     None,
     RAlt,
     CtrlWin,
-    RCtrlRAlt
+    RCtrlRAlt,
+    Custom
 };
 std::atomic<HoldShortcut> g_active_hold_shortcut{HoldShortcut::None};
 constexpr UINT kStartRecordingMessage = WM_APP + 181;
@@ -346,28 +356,231 @@ bool IsCtrlPressed()
 {
     return g_lctrl_pressed || g_rctrl_pressed;
 }
+bool IsAltPressed()
+{
+    return g_lalt_pressed || g_ralt_pressed;
+}
+bool IsShiftPressed()
+{
+    return g_lshift_pressed || g_rshift_pressed;
+}
 bool IsWinPressed()
 {
     return g_lwin_pressed || g_rwin_pressed;
 }
 
+constexpr std::uint8_t kModCtrl = 1u << 0;
+constexpr std::uint8_t kModAlt = 1u << 1;
+constexpr std::uint8_t kModShift = 1u << 2;
+constexpr std::uint8_t kModWin = 1u << 3;
+
+struct ParsedCustomHotkey
+{
+    DWORD vk = 0;
+    std::uint8_t mods = 0;
+    bool valid() const
+    {
+        return vk != 0;
+    }
+};
+
+std::string NormalizeHotkeyToken(std::string_view token)
+{
+    std::string out;
+    out.reserve(token.size());
+    for (char ch : token)
+    {
+        if (ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n' || ch == '_' || ch == '-')
+            continue;
+        if (ch >= 'A' && ch <= 'Z')
+            ch = static_cast<char>(ch - 'A' + 'a');
+        out.push_back(ch);
+    }
+    return out;
+}
+
+DWORD ParseVirtualKeyToken(const std::string &tok)
+{
+    if (tok.empty())
+        return 0;
+    if (tok.size() == 1)
+    {
+        const char ch = tok[0];
+        if (ch >= 'a' && ch <= 'z')
+            return static_cast<DWORD>('A' + (ch - 'a'));
+        if (ch >= '0' && ch <= '9')
+            return static_cast<DWORD>(ch);
+        switch (ch)
+        {
+        case '`':
+        case '~':
+            return VK_OEM_3;
+        case '=':
+            return VK_OEM_PLUS;
+        case '[':
+            return VK_OEM_4;
+        case ']':
+            return VK_OEM_6;
+        case '\\':
+            return VK_OEM_5;
+        case ';':
+            return VK_OEM_1;
+        case '\'':
+            return VK_OEM_7;
+        case ',':
+            return VK_OEM_COMMA;
+        case '.':
+            return VK_OEM_PERIOD;
+        case '/':
+            return VK_OEM_2;
+        default:
+            break;
+        }
+    }
+    if (tok[0] == 'f' && tok.size() >= 2 && tok.size() <= 3)
+    {
+        int num = 0;
+        bool all_digits = true;
+        for (size_t i = 1; i < tok.size(); ++i)
+        {
+            if (tok[i] < '0' || tok[i] > '9')
+            {
+                all_digits = false;
+                break;
+            }
+            num = num * 10 + (tok[i] - '0');
+        }
+        if (all_digits && num >= 1 && num <= 24)
+            return static_cast<DWORD>(VK_F1 + (num - 1));
+    }
+    if (tok == "space") return VK_SPACE;
+    if (tok == "tab") return VK_TAB;
+    if (tok == "enter" || tok == "return") return VK_RETURN;
+    if (tok == "caps" || tok == "capslock") return VK_CAPITAL;
+    if (tok == "ins" || tok == "insert") return VK_INSERT;
+    if (tok == "del" || tok == "delete") return VK_DELETE;
+    if (tok == "home") return VK_HOME;
+    if (tok == "end") return VK_END;
+    if (tok == "pgup" || tok == "pageup") return VK_PRIOR;
+    if (tok == "pgdn" || tok == "pagedown") return VK_NEXT;
+    if (tok == "pause") return VK_PAUSE;
+    if (tok == "scrolllock" || tok == "scrlk") return VK_SCROLL;
+    if (tok == "printscreen" || tok == "prtsc") return VK_SNAPSHOT;
+    if (tok == "backtick" || tok == "grave" || tok == "tilde") return VK_OEM_3;
+    if (tok == "minus") return VK_OEM_MINUS;
+    if (tok == "equal" || tok == "plus") return VK_OEM_PLUS;
+    if (tok == "lbracket" || tok == "leftbracket") return VK_OEM_4;
+    if (tok == "rbracket" || tok == "rightbracket") return VK_OEM_6;
+    if (tok == "backslash") return VK_OEM_5;
+    if (tok == "semicolon") return VK_OEM_1;
+    if (tok == "quote" || tok == "apostrophe") return VK_OEM_7;
+    if (tok == "comma") return VK_OEM_COMMA;
+    if (tok == "period" || tok == "dot") return VK_OEM_PERIOD;
+    if (tok == "slash") return VK_OEM_2;
+    if (tok == "lctrl") return VK_LCONTROL;
+    if (tok == "rctrl") return VK_RCONTROL;
+    if (tok == "lalt") return VK_LMENU;
+    if (tok == "ralt") return VK_RMENU;
+    if (tok == "lshift") return VK_LSHIFT;
+    if (tok == "rshift") return VK_RSHIFT;
+    if (tok == "lwin") return VK_LWIN;
+    if (tok == "rwin") return VK_RWIN;
+    if (tok.rfind("0x", 0) == 0 || tok.rfind("vk0x", 0) == 0)
+    {
+        const size_t start = tok[0] == 'v' ? 4 : 2;
+        unsigned long val = 0;
+        for (size_t i = start; i < tok.size(); ++i)
+        {
+            const char c = tok[i];
+            unsigned digit = 0;
+            if (c >= '0' && c <= '9') digit = static_cast<unsigned>(c - '0');
+            else if (c >= 'a' && c <= 'f') digit = static_cast<unsigned>(10 + (c - 'a'));
+            else return 0;
+            val = (val << 4) | digit;
+            if (val > 0xFF) return 0;
+        }
+        return static_cast<DWORD>(val);
+    }
+    return 0;
+}
+
+ParsedCustomHotkey ParseCustomHotkey(const std::string &spec)
+{
+    ParsedCustomHotkey parsed;
+    if (spec.empty())
+        return parsed;
+    std::vector<std::string> parts;
+    size_t start = 0;
+    while (start <= spec.size())
+    {
+        const size_t plus = spec.find('+', start);
+        const std::string_view raw = plus == std::string::npos
+                                         ? std::string_view(spec).substr(start)
+                                         : std::string_view(spec).substr(start, plus - start);
+        const std::string tok = NormalizeHotkeyToken(raw);
+        if (!tok.empty())
+            parts.push_back(tok);
+        if (plus == std::string::npos)
+            break;
+        start = plus + 1;
+    }
+    if (parts.empty())
+        return parsed;
+    for (size_t i = 0; i + 1 < parts.size(); ++i)
+    {
+        const std::string &m = parts[i];
+        if (m == "ctrl" || m == "control")
+            parsed.mods |= kModCtrl;
+        else if (m == "alt" || m == "menu")
+            parsed.mods |= kModAlt;
+        else if (m == "shift")
+            parsed.mods |= kModShift;
+        else if (m == "win" || m == "meta" || m == "super")
+            parsed.mods |= kModWin;
+        else
+            return {};
+    }
+    parsed.vk = ParseVirtualKeyToken(parts.back());
+    return parsed;
+}
+
+bool AreCustomModifiersSatisfied(std::uint8_t mods)
+{
+    if ((mods & kModCtrl) && !IsCtrlPressed()) return false;
+    if ((mods & kModAlt) && !IsAltPressed()) return false;
+    if ((mods & kModShift) && !IsShiftPressed()) return false;
+    if ((mods & kModWin) && !IsWinPressed()) return false;
+    return true;
+}
+
 bool ShouldInstallKeyboardHook(const VoiceInputConfig &config)
 {
     return config.enabled &&
-           (config.hotkey_ralt || config.hotkey_ctrl_f9 || config.hotkey_ctrl_win || config.hotkey_rctrl_ralt);
+           (config.hotkey_ralt || config.hotkey_ctrl_f9 || config.hotkey_ctrl_win || config.hotkey_rctrl_ralt ||
+            ParseCustomHotkey(config.custom_hotkey_hold).valid() ||
+            ParseCustomHotkey(config.custom_hotkey_toggle).valid());
 }
 
 void ResetKeyboardShortcutState()
 {
+    g_lalt_pressed = false;
     g_ralt_pressed = false;
     g_lctrl_pressed = false;
     g_rctrl_pressed = false;
+    g_lshift_pressed = false;
+    g_rshift_pressed = false;
     g_lwin_pressed = false;
     g_rwin_pressed = false;
     g_f9_pressed = false;
     g_ctrl_f9_consumed = false;
     g_suppress_ralt_until_up = false;
     g_suppress_win_until_up = false;
+    g_custom_hold_pressed = false;
+    g_custom_toggle_pressed = false;
+    g_custom_toggle_consumed = false;
+    g_suppress_custom_hold_vk = 0;
+    g_active_custom_hold_vk = 0;
+    g_active_custom_hold_mods = 0;
     g_active_hold_shortcut = HoldShortcut::None;
     g_lock_state = 0;
 }
@@ -382,6 +595,8 @@ bool IsHoldShortcutPressed(HoldShortcut shortcut)
         return IsCtrlPressed() && IsWinPressed();
     case HoldShortcut::RCtrlRAlt:
         return g_rctrl_pressed && g_ralt_pressed;
+    case HoldShortcut::Custom:
+        return g_custom_hold_pressed && AreCustomModifiersSatisfied(g_active_custom_hold_mods.load());
     default:
         return false;
     }
@@ -505,12 +720,35 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
         else if (up)
             state = false;
     }
-    else if (key->vkCode == VK_RMENU)
+    else if (key->vkCode == VK_LMENU || key->vkCode == VK_RMENU)
+    {
+        auto &state = key->vkCode == VK_LMENU ? g_lalt_pressed : g_ralt_pressed;
+        if (down)
+            state = true;
+        else if (up)
+            state = false;
+    }
+    else if (key->vkCode == VK_LSHIFT || key->vkCode == VK_RSHIFT)
+    {
+        auto &state = key->vkCode == VK_LSHIFT ? g_lshift_pressed : g_rshift_pressed;
+        if (down)
+            state = true;
+        else if (up)
+            state = false;
+    }
+
+    const ParsedCustomHotkey custom_hold = ParseCustomHotkey(config.custom_hotkey_hold);
+    const ParsedCustomHotkey custom_toggle = ParseCustomHotkey(config.custom_hotkey_toggle);
+    if (custom_hold.valid() && key->vkCode == custom_hold.vk)
     {
         if (down)
-            g_ralt_pressed = true;
+            g_custom_hold_pressed = true;
         else if (up)
-            g_ralt_pressed = false;
+            g_custom_hold_pressed = false;
+    }
+    else if (g_active_custom_hold_vk.load() != 0 && key->vkCode == g_active_custom_hold_vk.load() && up)
+    {
+        g_custom_hold_pressed = false;
     }
 
     // 录音期间即使 TIP 已经失去激活，也必须还能用 Esc 收掉这次录音。提示条是
@@ -530,13 +768,32 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
         // keep its matching key-up consumed, even if the user switches IMEs.
         const bool suppress_ralt = key->vkCode == VK_RMENU && g_suppress_ralt_until_up;
         const bool suppress_win = (key->vkCode == VK_LWIN || key->vkCode == VK_RWIN) && g_suppress_win_until_up;
+        const bool suppress_custom = key->vkCode != 0 && key->vkCode == g_suppress_custom_hold_vk.load();
         if (up && key->vkCode == VK_RMENU)
             g_suppress_ralt_until_up = false;
         if (up && (key->vkCode == VK_LWIN || key->vkCode == VK_RWIN))
             g_suppress_win_until_up = false;
-        if (suppress_ralt || suppress_win)
+        if (up && suppress_custom)
+            g_suppress_custom_hold_vk = 0;
+        if (suppress_ralt || suppress_win || suppress_custom)
             return 1;
         return CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
+    }
+
+    if (custom_toggle.valid() && key->vkCode == custom_toggle.vk)
+    {
+        if (down && !g_custom_toggle_pressed.exchange(true) && AreCustomModifiersSatisfied(custom_toggle.mods))
+        {
+            g_custom_toggle_consumed = true;
+            PostRecordingControlMessage(kToggleRecordingMessage, CurrentLockTicket());
+            return 1;
+        }
+        if (up)
+        {
+            g_custom_toggle_pressed = false;
+            if (g_custom_toggle_consumed.exchange(false))
+                return 1;
+        }
     }
 
     if (key->vkCode == VK_F9 && config.hotkey_ctrl_f9)
@@ -562,7 +819,14 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
 
     if (active_before == HoldShortcut::None && down)
     {
-        if (config.hotkey_rctrl_ralt && key->vkCode == VK_RMENU && g_rctrl_pressed)
+        if (custom_hold.valid() && key->vkCode == custom_hold.vk && AreCustomModifiersSatisfied(custom_hold.mods))
+        {
+            g_active_custom_hold_vk = custom_hold.vk;
+            g_active_custom_hold_mods = custom_hold.mods;
+            g_suppress_custom_hold_vk = custom_hold.vk;
+            ActivateHoldShortcut(HoldShortcut::Custom);
+        }
+        else if (config.hotkey_rctrl_ralt && key->vkCode == VK_RMENU && g_rctrl_pressed)
             ActivateHoldShortcut(HoldShortcut::RCtrlRAlt);
         else if (config.hotkey_ctrl_win && (key->vkCode == VK_LWIN || key->vkCode == VK_RWIN) && IsCtrlPressed())
             ActivateHoldShortcut(HoldShortcut::CtrlWin);
@@ -571,6 +835,11 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
     }
     else if (active_before != HoldShortcut::None && up && !IsHoldShortcutPressed(active_before))
     {
+        if (active_before == HoldShortcut::Custom)
+        {
+            g_active_custom_hold_vk = 0;
+            g_active_custom_hold_mods = 0;
+        }
         g_active_hold_shortcut = HoldShortcut::None;
         ReleaseHoldShortcut();
     }
@@ -587,11 +856,14 @@ LRESULT CALLBACK HandleKeyboardHook(int code, WPARAM wparam, LPARAM lparam)
     // 按下/抬起周期。这样既不会打开开始菜单或触发 Alt 行为，也不会制造粘键。
     const bool suppress_ralt = key->vkCode == VK_RMENU && g_suppress_ralt_until_up;
     const bool suppress_win = (key->vkCode == VK_LWIN || key->vkCode == VK_RWIN) && g_suppress_win_until_up;
+    const bool suppress_custom = key->vkCode != 0 && key->vkCode == g_suppress_custom_hold_vk.load();
     if (up && key->vkCode == VK_RMENU)
         g_suppress_ralt_until_up = false;
     if (up && (key->vkCode == VK_LWIN || key->vkCode == VK_RWIN))
         g_suppress_win_until_up = false;
-    if (suppress_ralt || suppress_win)
+    if (up && suppress_custom)
+        g_suppress_custom_hold_vk = 0;
+    if (suppress_ralt || suppress_win || suppress_custom)
         return 1;
     return CallNextHookEx(g_keyboard_hook, code, wparam, lparam);
 }
@@ -1017,6 +1289,44 @@ bool CommitCtrlVViaClipboard(const std::wstring &text, const VoiceInput::Target 
     return false;
 }
 
+bool FallbackPasteToForeground(const std::wstring &text)
+{
+    const HWND fg = GetForegroundWindow();
+    if (!fg)
+    {
+        return false;
+    }
+    if (!CopyUnicodeTextToClipboard(text))
+    {
+        return false;
+    }
+    Sleep(30);
+    if (GetForegroundWindow() != fg)
+    {
+        return false;
+    }
+    INPUT inputs[4]{};
+    inputs[0].type = INPUT_KEYBOARD;
+    inputs[0].ki.wVk = VK_CONTROL;
+    inputs[1].type = INPUT_KEYBOARD;
+    inputs[1].ki.wVk = 'V';
+    inputs[2].type = INPUT_KEYBOARD;
+    inputs[2].ki.wVk = 'V';
+    inputs[2].ki.dwFlags = KEYEVENTF_KEYUP;
+    inputs[3].type = INPUT_KEYBOARD;
+    inputs[3].ki.wVk = VK_CONTROL;
+    inputs[3].ki.dwFlags = KEYEVENTF_KEYUP;
+    const UINT injected = SendInput(4, inputs, sizeof(INPUT));
+    const VoiceInput::CtrlVInjectionOutcome outcome = VoiceInput::ClassifyCtrlVInjection(injected);
+    if (outcome.delivered)
+    {
+        g_overlay.hide();
+        return true;
+    }
+    ReleasePartiallyInjectedCtrlV(outcome);
+    return false;
+}
+
 // 录音期间就能出字的识别：豆包流式接口，或本地的流式模型。
 bool UsesStreamingAsr(const VoiceInputConfig &config)
 {
@@ -1391,9 +1701,22 @@ void CommitRecognizedText(const std::string &utf8, const VoiceInputConfig &confi
         g_result_card.show(voice_session, card_text);
     };
 
+    if (config.copy_to_clipboard)
+    {
+        CopyUnicodeTextToClipboard(text);
+    }
+
     switch (VoiceInput::DecideVoiceCommit(ctx))
     {
     case VoiceInput::VoiceCommitAction::ShowCard:
+        if (stream_inline)
+        {
+            CancelInlinePreeditFor(final_target);
+        }
+        if (FallbackPasteToForeground(text))
+        {
+            return;
+        }
         show_card(text);
         return;
     case VoiceInput::VoiceCommitAction::CommitComposition:
@@ -1418,7 +1741,10 @@ void CommitRecognizedText(const std::string &utf8, const VoiceInputConfig &confi
             CancelInlinePreeditFor(final_target);
         }
         if (!SendTextViaTsf(text, final_target, send_lock, voice_session) && g_voice_session == voice_session)
-            show_card(text);
+        {
+            if (!FallbackPasteToForeground(text))
+                show_card(text);
+        }
         return;
     case VoiceInput::VoiceCommitAction::CommitSendInput:
         if (stream_inline)
@@ -1429,10 +1755,18 @@ void CommitRecognizedText(const std::string &utf8, const VoiceInputConfig &confi
         {
             return;
         }
+        if (FallbackPasteToForeground(text))
+        {
+            return;
+        }
         show_card(text);
         return;
     case VoiceInput::VoiceCommitAction::CommitCtrlV:
         if (CommitCtrlVViaClipboard(text, final_target, voice_session))
+        {
+            return;
+        }
+        if (FallbackPasteToForeground(text))
         {
             return;
         }
